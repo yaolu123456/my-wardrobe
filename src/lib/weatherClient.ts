@@ -43,19 +43,71 @@ function writeCache(w: Weather) {
   }
 }
 
-/** 拿坐标：优先浏览器定位，失败退回默认城市 */
-async function resolveCoords(): Promise<{ lat: number; lon: number; city: string }> {
+/** 尝试通过浏览器定位拿当前坐标；拒绝或超时返回 null */
+function tryGeolocation(timeoutMs = 3500): Promise<{ lat: number; lon: number } | null> {
+  if (typeof navigator === 'undefined' || !navigator.geolocation) {
+    return Promise.resolve(null)
+  }
+  return new Promise((resolve) => {
+    let settled = false
+    const done = (v: { lat: number; lon: number } | null) => {
+      if (settled) return
+      settled = true
+      resolve(v)
+    }
+    const timer = setTimeout(() => done(null), timeoutMs)
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        clearTimeout(timer)
+        done({
+          lat: Number(pos.coords.latitude.toFixed(4)),
+          lon: Number(pos.coords.longitude.toFixed(4)),
+        })
+      },
+      () => {
+        clearTimeout(timer)
+        done(null)
+      },
+      { enableHighAccuracy: false, timeout: timeoutMs, maximumAge: 15 * 60 * 1000 },
+    )
+  })
+}
+
+/** 拿坐标：按需优先浏览器定位，失败退回默认城市 */
+async function resolveCoords(
+  useGeo: boolean,
+): Promise<{ lat: number; lon: number; city: string; located: boolean }> {
+  if (useGeo) {
+    const geo = await tryGeolocation()
+    if (geo) return { lat: geo.lat, lon: geo.lon, city: '当前位置', located: true }
+  }
   const lat0 = Number(process.env.NEXT_PUBLIC_DEFAULT_LAT ?? DEFAULT_COORDS.lat)
   const lon0 = Number(process.env.NEXT_PUBLIC_DEFAULT_LON ?? DEFAULT_COORDS.lon)
   const city0 = process.env.NEXT_PUBLIC_DEFAULT_CITY ?? DEFAULT_COORDS.city
-  return { lat: lat0, lon: lon0, city: city0 }
+  return { lat: lat0, lon: lon0, city: city0, located: false }
 }
 
-export async function getWeather(): Promise<Weather> {
-  const cached = readCache()
-  if (cached) return cached
+export async function getWeather(opts?: {
+  forceRefresh?: boolean
+  useGeo?: boolean
+}): Promise<Weather> {
+  if (!opts?.forceRefresh) {
+    const cached = readCache()
+    if (cached) return cached
+  }
 
-  const { lat, lon, city } = await resolveCoords()
+  // 默认仅在显式请求定位、或浏览器已授予权限时触发定位，避免首屏弹出侵入式权限框
+  let shouldGeo = Boolean(opts?.useGeo)
+  if (!shouldGeo && typeof navigator !== 'undefined' && 'permissions' in navigator) {
+    try {
+      const status = await navigator.permissions.query({ name: 'geolocation' as PermissionName })
+      if (status.state === 'granted') shouldGeo = true
+    } catch {
+      /* 部分 WebView 不支持 permissions.query，忽略 */
+    }
+  }
+
+  const { lat, lon, city } = await resolveCoords(shouldGeo)
 
   // 1. 服务端代理
   if (Date.now() > serverDownUntil) {

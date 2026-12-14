@@ -71,3 +71,29 @@ export const SEASON_LABEL: Record<Season, string> = {
   autumn: '秋',
   winter: '冬',
 }
+
+export const SEASON_ORDER: readonly Season[] = ['spring', 'summer', 'autumn', 'winter']
+
+/** 换季兜底时的相邻季节（严格当季凑不出整套时才启用） */
+export function adjacentSeasons(s: Season): Season[] {
+  switch (s) {
+    case 'spring':
+      return ['autumn', 'summer']
+    case 'summer':
+      return ['spring', 'autumn']
+    case 'autumn':
+      return ['spring', 'winter']
+    case 'winter':
+      return ['autumn', 'spring']
+  }
+}
+
+/** 手动调温跨季时的建议季节（未手动锁定季节时联动使用） */
+export function seasonFromTemp(feelsLike: number, fallback: Season): Season {
+  if (feelsLike >= 25) return 'summer'
+  if (feelsLike <= 8) return 'winter'
+  if (fallback === 'summer' || fallback === 'winter') {
+    return fallback === 'winter' ? 'autumn' : 'spring'
+  }
+  return fallback
+}

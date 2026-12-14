@@ -1,5 +1,5 @@
 import type { Item, RecommendContext, ScoreBreakdown } from './types'
-import { OCCASION_LABEL } from './occasion'
+import { OCCASION_LABEL, SEASON_LABEL } from './occasion'
 import { buildReason } from './reason'
 import type { RankedOutfit } from './recommend'
 
@@ -14,7 +14,10 @@ import type { RankedOutfit } from './recommend'
 
 export interface LlmOutfit {
   rank: number
-  item_indices: number[]
+  /** 1-based 候选套装序号（新协议，清晰无歧义） */
+  candidate_index?: number
+  /** 兼容旧协议：历史版本 prompt 曾用 item_indices[0] 表示候选序号 */
+  item_indices?: number[]
   title: string
   reason: string
 }
@@ -23,6 +26,7 @@ export interface FinalOutfit {
   items: Item[]
   title: string
   reason: string
+  score?: number
 }
 
 export interface LlmResult {
@@ -52,13 +56,13 @@ export function buildPrompt(candidates: RankedOutfit[], ctx: RecommendContext): 
 
   return (
     `今天 ${ctx.today}，体感 ${Math.round(ctx.feelsLike)}°C，` +
-    `降水概率 ${Math.round(ctx.rainChance * 100)}%，季节 ${ctx.season}。\n` +
+    `降水概率 ${Math.round(ctx.rainChance * 100)}%，季节 ${SEASON_LABEL[ctx.season]}季。\n` +
     `场合：${OCCASION_LABEL[ctx.occasion]}。\n\n` +
     `候选搭配（已按规则打分排序，1 最合适）：\n${list}\n\n` +
-    `请从中选 3 套，按"今天最合适"排序。每套给一句 30 字以内的中文理由，` +
+    `请从中选 3 套不重复的候选，按"今天最合适"排序。每套给一句 30 字以内的中文理由，` +
     `说明为什么适合今天的天气和场合。\n\n` +
-    `只输出这个 JSON，不要用 markdown 代码块包裹：\n` +
-    `{"outfits":[{"rank":1,"item_indices":[1,2,3,4],` +
+    `只输出这个 JSON，不要用 markdown 代码块包裹（candidate_index 是上面候选列表的 1-based 编号）：\n` +
+    `{"outfits":[{"rank":1,"candidate_index":1,` +
     `"title":"通勤 · 藏青针织 + 卡其裤","reason":"..."}]}`
   )
 }
@@ -77,7 +81,10 @@ export function parseLlmJson(text: string): LlmOutfit[] | null {
       const ok = j.outfits.filter((o: unknown) => {
         if (typeof o !== 'object' || o === null) return false
         const x = o as LlmOutfit
-        return Array.isArray(x.item_indices) && typeof x.reason === 'string'
+        const hasIdx =
+          (typeof x.candidate_index === 'number' && Number.isInteger(x.candidate_index)) ||
+          (Array.isArray(x.item_indices) && x.item_indices.length > 0)
+        return hasIdx && typeof x.reason === 'string'
       }) as LlmOutfit[]
       return ok.length > 0 ? ok : null
     } catch {
@@ -121,6 +128,7 @@ export async function refineOutfits(
       items: c.items,
       title: autoTitle(c.items, ctx, i),
       reason: buildReason(c.items, ctx, c.breakdown),
+      score: c.score,
     })),
   })
 
@@ -161,14 +169,25 @@ export async function refineOutfits(
     if (!parsed) return fallback()
 
     const outfits: FinalOutfit[] = []
-    for (const o of parsed.slice(0, 3)) {
-      // LLM 给的是 1-based 候选序号
-      const pick = candidates[o.item_indices[0] - 1]
+    const used = new Set<number>()
+    for (const o of parsed) {
+      if (outfits.length >= 3) break
+      // 1-based 候选序号：优先读 candidate_index，兼容旧 item_indices[0]
+      const rawIdx = typeof o.candidate_index === 'number' ? o.candidate_index : o.item_indices?.[0]
+      if (typeof rawIdx !== 'number') continue
+      const idx = rawIdx - 1
+      if (used.has(idx)) continue
+      const pick = candidates[idx]
       if (!pick) continue
+      used.add(idx)
       outfits.push({
         items: pick.items,
-        title: typeof o.title === 'string' && o.title ? o.title : autoTitle(pick.items, ctx, 0),
+        title:
+          typeof o.title === 'string' && o.title
+            ? o.title
+            : autoTitle(pick.items, ctx, outfits.length),
         reason: o.reason,
+        score: pick.score,
       })
     }
 

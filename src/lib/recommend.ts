@@ -1,6 +1,6 @@
 import type { Item, RecommendContext, ScoreBreakdown } from './types'
 import { colorHarmony } from './color'
-import { OCCASION_FORMALITY } from './occasion'
+import { OCCASION_FORMALITY, SEASON_LABEL, adjacentSeasons } from './occasion'
 import { isAccessory } from './display'
 
 /**
@@ -57,7 +57,11 @@ export function outfitWarmth(items: Item[]): number {
     const hit = items.find((i) => i.category === cat)
     return hit ? hit.warmth : fallback
   }
-  const inner = 0.45 * get('upper') + 0.45 * get('lower') + 0.1 * get('shoes', 2)
+  const dress = items.find((i) => i.category === 'dress')
+  const inner =
+    dress && !items.some((i) => i.category === 'upper' || i.category === 'lower')
+      ? 0.9 * dress.warmth + 0.1 * get('shoes', 2)
+      : 0.45 * get('upper') + 0.45 * get('lower') + 0.1 * get('shoes', 2)
   const outer = items.find((i) => i.category === 'outer')
   if (!outer) return inner
   // 0.45 是"外套影响力"：1 表示完全由外套决定，0 表示外套无影响
@@ -94,21 +98,36 @@ export interface RecentWear {
    * 和 dislikedOutfitKeys 对称：一个是扣分，一个是加分。
    */
   likedOutfitKeys?: Set<string>
+  /** 记录页评过 4-5 星的单品与搭配，反哺推荐偏好 */
+  highRatedItemIds?: Set<string>
+  lowRatedItemIds?: Set<string>
+  highRatedOutfitKeys?: Set<string>
+  lowRatedOutfitKeys?: Set<string>
 }
 
 /** ① 硬过滤 */
-export function hardFilter(items: Item[], ctx: RecommendContext): Item[] {
+export function hardFilter(
+  items: Item[],
+  ctx: RecommendContext,
+  opts: { relaxSeason?: boolean } = {},
+): Item[] {
   const target = warmthTarget(ctx.feelsLike)
   const targetFormality = OCCASION_FORMALITY[ctx.occasion]
+  const allowedSeasons = opts.relaxSeason
+    ? [ctx.season, ...adjacentSeasons(ctx.season)]
+    : [ctx.season]
 
   return items.filter((it) => {
+    if (it.status === 'archived') return false
+    // 用户明确点名今天要穿的单品，豁免温度/正式度/季节/收纳限制
+    if (ctx.pinItemId && it.id === ctx.pinItemId) return true
     if (it.status !== 'active') return false
     // 性别：只看自己的 + 中性款。不传 gender 就不过滤（示例模式 / 老数据）
     if (ctx.gender && it.gender && it.gender !== 'unisex' && it.gender !== ctx.gender) {
       return false
     }
-    // 季节：允许"四季"单品；season 为空视为通用
-    if (it.season.length > 0 && !it.season.includes(ctx.season)) return false
+    // 季节：允许"四季"单品；season 为空视为通用；换季兜底时放宽到相邻季节
+    if (it.season.length > 0 && !it.season.some((s) => allowedSeasons.includes(s))) return false
     // 正式度 ±1.2
     if (Math.abs(it.formality - targetFormality) > 1.2) return false
     // 保暖度 ±2（配饰不参与温度筛选）
@@ -177,22 +196,32 @@ export function scoreOutfit(
   if (allSleeping) freshness += 0.2
   freshness = Math.max(0, Math.min(1, freshness))
 
-  // --- 个人偏好：点赞加分，点过「不喜欢」的减分 ---
+  // --- 个人偏好：点赞/高分加分，点过「不喜欢」/低分的减分 ---
+  const key = outfitKey(items)
   const likes = items.filter((i) => recent.likedItemIds.has(i.id)).length
   const dislikes = items.filter((i) => recent.dislikedItemIds?.has(i.id)).length
+  const highRated = items.filter((i) => recent.highRatedItemIds?.has(i.id)).length
+  const lowRated = items.filter((i) => recent.lowRatedItemIds?.has(i.id)).length
   // 点赞每件 +0.15；不喜欢每件 -0.2 —— 负向比正向重，
-  // 因为"点♡"是明确的否定动作，比"没点过赞"信息量大得多。
-  let preference = 0.5 + likes * 0.15 - dislikes * 0.2
-  // 整套被收藏过：这是比"单品被点赞"更强的正面信号
-  if (recent.likedOutfitKeys?.has(outfitKey(items))) preference += 0.25
+  // 因为"点✕"是明确的否定动作，比"没点过赞"信息量大得多。
+  // 记录页的 4-5 星评分与 1-2 星评分作为温和一点的反馈信号并入偏好。
+  let preference = 0.5 + likes * 0.15 - dislikes * 0.2 + highRated * 0.08 - lowRated * 0.12
+  // 整套被收藏过或曾获高星评分：比单品更强的正面信号
+  if (recent.likedOutfitKeys?.has(key)) preference += 0.25
+  if (recent.highRatedOutfitKeys?.has(key)) preference += 0.15
   preference = Math.max(0, Math.min(1, preference))
 
-  // --- 扣分：明确否决过的整套搭配 ---
+  // --- 扣分：明确否决过、曾评低分、或换季兜底引入的跨季单品 ---
   // 不打成"排除"，而是让它分数掉下去：衣橱小的时候仍可能兜底出现，
   // 但只要候选够，它一定排在后面。这比一刀切更符合「打分」的语义，
   // 也避免了"点了几下✕就没衣服可穿"。
-  const rejected = recent.dislikedOutfitKeys?.has(outfitKey(items)) ?? false
-  const penalty = rejected ? 0.25 : 0
+  const rejected = recent.dislikedOutfitKeys?.has(key) ?? false
+  const lowRatedOutfit = recent.lowRatedOutfitKeys?.has(key) ?? false
+  const offSeasonCount = items.filter(
+    (i) => i.season.length > 0 && !i.season.includes(ctx.season) && i.id !== ctx.pinItemId,
+  ).length
+  const penalty =
+    (rejected ? 0.25 : 0) + (lowRatedOutfit ? 0.15 : 0) + Math.min(offSeasonCount * 0.05, 0.15)
 
   return {
     occasion: occasionScore,
@@ -263,54 +292,90 @@ export function generateOutfits(
   exclude?: ReadonlySet<string>,
   excludeCores?: ReadonlySet<string>,
 ): RankedOutfit[] {
-  const pool = hardFilter(allItems, ctx)
-  const byCat = (c: Item['category']) => pool.filter((i) => i.category === c)
+  const collectFrom = (pool: Item[]) => {
+    const byCat = (c: Item['category']) => pool.filter((i) => i.category === c)
+    const pinned = ctx.pinItemId ? pool.find((i) => i.id === ctx.pinItemId) ?? null : null
 
-  const uppers = byCat('upper')
-  const lowers = byCat('lower')
-  const outers = byCat('outer')
-  const shoes = byCat('shoes')
-  const dresses = byCat('dress')
-  const accessories = pool.filter((i) => isAccessory(i.category))
+    let uppers = byCat('upper')
+    let lowers = byCat('lower')
+    let outers = byCat('outer')
+    let shoes = byCat('shoes')
+    let dresses = byCat('dress')
+    const accessories = pool.filter((i) => isAccessory(i.category))
 
-  const results: RankedOutfit[] = []
-
-  const rain = ctx.rainChance > 0.5
-  const wetOk = (s: Item) => {
-    const hay = `${s.material ?? ''}${s.subcategory ?? ''}${s.name ?? ''}`
-    return ['皮革', '防水', '靴', '雨'].some((k) => hay.includes(k))
-  }
-  const rainShoes = rain ? shoes.filter(wetOk) : shoes
-  const usableShoes: (Item | null)[] = rainShoes.length > 0 ? rainShoes : shoes.length > 0 ? shoes : [null]
-  const outerOpts: (Item | null)[] = [null, ...outers]
-
-  const push = (items: Item[]) => {
-    if (!items.some((i) => i.category === 'upper' || i.category === 'dress')) return
-    if (!items.some((i) => i.category === 'lower' || i.category === 'dress')) return
-    const breakdown = scoreOutfit(items, ctx, recent)
-    results.push({ items, score: totalScore(breakdown), breakdown })
-  }
-
-  const acc = bestAccessory(accessories, ctx)
-
-  // 裙装路线
-  for (const d of dresses) {
-    for (const o of outerOpts) {
-      for (const s of usableShoes) {
-        push(compact([d, o, s, acc]))
+    if (pinned) {
+      if (pinned.category === 'upper') {
+        uppers = [pinned]
+        dresses = []
+      } else if (pinned.category === 'lower') {
+        lowers = [pinned]
+        dresses = []
+      } else if (pinned.category === 'dress') {
+        dresses = [pinned]
+        uppers = []
+        lowers = []
+      } else if (pinned.category === 'outer') {
+        outers = [pinned]
+      } else if (pinned.category === 'shoes') {
+        shoes = [pinned]
       }
     }
-  }
 
-  // 上下装路线
-  for (const u of uppers) {
-    for (const l of lowers) {
+    const out: RankedOutfit[] = []
+
+    const rain = ctx.rainChance > 0.5
+    const wetOk = (s: Item) => {
+      const hay = `${s.material ?? ''}${s.subcategory ?? ''}${s.name ?? ''}`
+      return ['皮革', '防水', '靴', '雨'].some((k) => hay.includes(k))
+    }
+    const rainShoes = rain && pinned?.category !== 'shoes' ? shoes.filter(wetOk) : shoes
+    const usableShoes: (Item | null)[] = rainShoes.length > 0 ? rainShoes : shoes.length > 0 ? shoes : [null]
+    const outerOpts: (Item | null)[] =
+      pinned?.category === 'outer' ? [pinned] : [null, ...outers]
+
+    const push = (items: Item[]) => {
+      if (!items.some((i) => i.category === 'upper' || i.category === 'dress')) return
+      if (!items.some((i) => i.category === 'lower' || i.category === 'dress')) return
+      const breakdown = scoreOutfit(items, ctx, recent)
+      out.push({ items, score: totalScore(breakdown), breakdown })
+    }
+
+    const accOpts: (Item | null)[] =
+      pinned && isAccessory(pinned.category)
+        ? [pinned]
+        : candidateAccessories(accessories, ctx)
+
+    // 裙装路线
+    for (const d of dresses) {
       for (const o of outerOpts) {
         for (const s of usableShoes) {
-          push(compact([u, l, o, s, acc]))
+          for (const acc of accOpts) {
+            push(compact([d, o, s, acc]))
+          }
         }
       }
     }
+
+    // 上下装路线
+    for (const u of uppers) {
+      for (const l of lowers) {
+        for (const o of outerOpts) {
+          for (const s of usableShoes) {
+            for (const acc of accOpts) {
+              push(compact([u, l, o, s, acc]))
+            }
+          }
+        }
+      }
+    }
+
+    return out
+  }
+
+  // 优先严格按当季筛选；如果换季或反常天气下严格当季凑不出整套，自动放宽到相邻季节兜底
+  let results = collectFrom(hardFilter(allItems, ctx))
+  if (results.length === 0) {
+    results = collectFrom(hardFilter(allItems, ctx, { relaxSeason: true }))
   }
 
   // 被点过「不喜欢」的搭配不剔除，只靠 scoreOutfit 里的 penalty 压分。
@@ -363,22 +428,59 @@ export function allowedAccessoryCategories(ctx: RecommendContext): Item['categor
   return out
 }
 
-function bestAccessory(accessories: Item[], ctx: RecommendContext): Item | null {
-  if (!accessories.length) return null
+/**
+ * 选出最多 3 件候选配饰参与组合评估，既让每套按配色自动挑最搭的配饰，
+ * 也能在 diversePick 阶段尽量错开，避免三套推荐永远带同一件配饰。
+ */
+function candidateAccessories(accessories: Item[], ctx: RecommendContext): (Item | null)[] {
+  if (!accessories.length) return [null]
   // 只有正式/约会场合才主动加配饰，日常过装饰反而扣分
-  if (ctx.occasion !== 'formal' && ctx.occasion !== 'date') return null
+  if (ctx.occasion !== 'formal' && ctx.occasion !== 'date') return [null]
 
   const allowed = allowedAccessoryCategories(ctx)
   const pool = accessories.filter((a) => allowed.includes(a.category))
-  if (!pool.length) return null
+  if (!pool.length) return [null]
 
-  // 优先挑没怎么戴过的，其次挑正式度贴合场合的
-  return pool.slice().sort((a, b) => {
+  // 优先挑没怎么戴过的，其次挑正式度贴合场合的，取前 3 件参与配色评估
+  const sorted = pool.slice().sort((a, b) => {
     const wornDiff = a.times_worn - b.times_worn
     if (wornDiff !== 0) return wornDiff
     const t = OCCASION_FORMALITY[ctx.occasion]
     return Math.abs(a.formality - t) - Math.abs(b.formality - t)
-  })[0]
+  })
+  return sorted.slice(0, 3)
+}
+
+/** 凑不出整套时，给出可读的缺口诊断 */
+export function diagnoseNoOutfit(allItems: Item[], ctx: RecommendContext): string {
+  const pool = hardFilter(allItems, ctx, { relaxSeason: true })
+  const hasUpper = pool.some((i) => i.category === 'upper')
+  const hasLower = pool.some((i) => i.category === 'lower')
+  const hasDress = pool.some((i) => i.category === 'dress')
+  const sLabel = `${SEASON_LABEL[ctx.season]}季`
+
+  if (ctx.pinItemId) {
+    const pinned = allItems.find((i) => i.id === ctx.pinItemId)
+    const label = pinned?.name ?? pinned?.subcategory ?? '这件单品'
+    if (pinned?.category === 'upper' && !hasLower) {
+      return `想搭「${label}」，但当前${sLabel}温度和场合下没有合适的下装，试试切换季节、场合或微调温度。`
+    }
+    if (pinned?.category === 'lower' && !hasUpper) {
+      return `想搭「${label}」，但当前${sLabel}温度和场合下没有合适的上装，试试切换季节、场合或微调温度。`
+    }
+    return `当前${sLabel}温度和场合下没找到能配「${label}」的整套，试试切换季节、场合或微调温度。`
+  }
+
+  if (!hasUpper && !hasLower && !hasDress) {
+    return `当前${sLabel} ${Math.round(ctx.feelsLike)}°C 且该场合下没有符合条件的单品，试试切换季节、场合或微调温度。`
+  }
+  if (!hasUpper && !hasDress) {
+    return `当前${sLabel} ${Math.round(ctx.feelsLike)}°C 缺少合适厚度的上装，试试切换季节、微调温度或补录几件上装。`
+  }
+  if (!hasLower && !hasDress) {
+    return `当前${sLabel} ${Math.round(ctx.feelsLike)}°C 缺少合适厚度的下装，试试切换季节、微调温度或补录几件下装。`
+  }
+  return '今天这个季节/温度/场合下没有能凑成整套的单品，试试切换季节或放宽场合。'
 }
 
 function compact<T>(arr: (T | null)[]): T[] {
@@ -403,6 +505,7 @@ function diversePick(
   const seenShoe = new Set<string>()
   const seenLower = new Set<string>()
   const seenOuter = new Set<string>()
+  const seenAcc = new Set<string>()
 
   const coreOf = (o: RankedOutfit) => outfitCoreKey(o.items)
 
@@ -412,6 +515,7 @@ function diversePick(
     o.items.find((i) => i.category === 'upper' || i.category === 'dress')?.id ?? ''
   const shoeOf = (o: RankedOutfit) => o.items.find((i) => i.category === 'shoes')?.id ?? ''
   const lowerOf = (o: RankedOutfit) => o.items.find((i) => i.category === 'lower')?.id ?? ''
+  const accOf = (o: RankedOutfit) => o.items.find((i) => isAccessory(i.category))?.id ?? ''
 
   const take = (
     filter: (o: RankedOutfit) => boolean,
@@ -429,29 +533,61 @@ function diversePick(
 
       seenOutfit.add(k)
       seenCore.add(c)
-      seenUpper.add(upperOf(cand))
-      seenShoe.add(shoeOf(cand))
-      seenLower.add(lowerOf(cand))
-      seenOuter.add(outerOf(cand))
+      const u = upperOf(cand)
+      const l = lowerOf(cand)
+      const o = outerOf(cand)
+      const s = shoeOf(cand)
+      const a = accOf(cand)
+      if (u) seenUpper.add(u)
+      if (l) seenLower.add(l)
+      if (o) seenOuter.add(o)
+      if (s) seenShoe.add(s)
+      if (a) seenAcc.add(a)
       picked.push(cand)
     }
   }
 
   const outerOf = (o: RankedOutfit) => o.items.find((i) => i.category === 'outer')?.id ?? ''
 
-  // 第一轮：上装、下装、外套、鞋全都换 —— 三套只差一件上衣的话，
-  // 用户会觉得"还是那几件"，哪怕核心确实不同。
+  // 第一轮：上装、下装、外套、鞋、配饰全都换 —— 避免三套看起来雷同。
+  // 注意没有外套/鞋/配饰的空槽位不计入去重，否则无外套衣橱挑完第 1 套后整个第一轮会失效。
   take(
     (o) =>
-      !seenUpper.has(upperOf(o)) &&
-      !seenLower.has(lowerOf(o)) &&
-      !seenOuter.has(outerOf(o)) &&
-      !seenShoe.has(shoeOf(o)),
+      (!upperOf(o) || !seenUpper.has(upperOf(o))) &&
+      (!lowerOf(o) || !seenLower.has(lowerOf(o))) &&
+      (!outerOf(o) || !seenOuter.has(outerOf(o))) &&
+      (!shoeOf(o) || !seenShoe.has(shoeOf(o))) &&
+      (!accOf(o) || !seenAcc.has(accOf(o))),
   )
 
-  // 第二轮：允许外套或鞋复用，但上装下装都换（衣橱里外套/鞋通常就那几件）
+  // 第一轮半：允许配饰复用，但主衣、外套和鞋都换
   if (picked.length < n) {
-    take((o) => !seenUpper.has(upperOf(o)) && !seenLower.has(lowerOf(o)))
+    take(
+      (o) =>
+        (!upperOf(o) || !seenUpper.has(upperOf(o))) &&
+        (!lowerOf(o) || !seenLower.has(lowerOf(o))) &&
+        (!outerOf(o) || !seenOuter.has(outerOf(o))) &&
+        (!shoeOf(o) || !seenShoe.has(shoeOf(o))),
+    )
+  }
+
+  // 第二轮：允许外套或鞋复用，但上装、下装和配饰都换
+  if (picked.length < n) {
+    take(
+      (o) =>
+        (!upperOf(o) || !seenUpper.has(upperOf(o))) &&
+        (!lowerOf(o) || !seenLower.has(lowerOf(o))) &&
+        (!accOf(o) || !seenAcc.has(accOf(o))),
+    )
+  }
+
+  // 第二轮半：允许外套、鞋、配饰复用，但上装下装都换（衣橱里外套/鞋通常就那几件）
+  if (picked.length < n) {
+    take(
+      (o) =>
+        (!upperOf(o) || !seenUpper.has(upperOf(o))) &&
+        (!lowerOf(o) || !seenLower.has(lowerOf(o))),
+    )
   }
 
   // 第三轮起逐步放宽：衣橱小时（比如上装就 2 件），上面几轮很快就凑不满。

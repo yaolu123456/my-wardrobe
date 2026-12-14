@@ -1,6 +1,6 @@
 import type { Item, RecommendContext, ScoreBreakdown } from './types'
 import { hexToHsl, isNeutral } from './color'
-import { OCCASION_LABEL } from './occasion'
+import { OCCASION_LABEL, SEASON_LABEL } from './occasion'
 
 /**
  * 模板写理由。没接 LLM 也能用 —— 理由比"这套好看"具体一点就够了。
@@ -29,14 +29,15 @@ export function buildReason(
     parts.push('这套颜色偏跳，值得试一次')
   }
 
-  // 温度
+  // 季节与温度
   const t = Math.round(ctx.feelsLike)
+  const sName = `${SEASON_LABEL[ctx.season]}季`
   if (b.warmth >= 0.8) {
-    parts.push(`体感 ${t}°C 穿这套厚度刚好`)
+    parts.push(`${sName}体感 ${t}°C 穿这套厚度刚好`)
   } else if (b.warmth >= 0.6) {
-    parts.push(`体感 ${t}°C，室内外都能扛`)
+    parts.push(`${sName}体感 ${t}°C，室内外都能扛`)
   } else {
-    parts.push(`体感 ${t}°C 可能偏${b.warmth < 0.5 ? '冷' : '热'}`)
+    parts.push(`${sName}体感 ${t}°C 可能偏${b.warmth < 0.5 ? '冷' : '热'}`)
   }
 
   // 新鲜度：唤醒沉睡单品是这句话最值钱的部分

@@ -2,6 +2,7 @@
 
 import { isSchemaBehind, stripNewColumns } from './schemaFallback'
 import { supabase, BUCKET } from './supabase'
+import { daysAgoLocalStr } from './date'
 import type { Item, WearLog, Feedback, Occasion, ItemStatus } from './types'
 import type { RecentWear } from './recommend'
 
@@ -123,12 +124,10 @@ export async function uploadImage(file: File): Promise<string> {
 // ---------------- wear_logs ----------------
 
 export async function listWearLogs(sinceDays = 60): Promise<WearLog[]> {
-  const since = new Date()
-  since.setDate(since.getDate() - sinceDays)
   const { data, error } = await supabase()
     .from('wear_logs')
     .select('*')
-    .gte('worn_date', since.toISOString().slice(0, 10))
+    .gte('worn_date', daysAgoLocalStr(sinceDays))
     .order('worn_date', { ascending: false })
   if (error) throw error
   return (data ?? []) as WearLog[]
@@ -203,6 +202,42 @@ export async function clearOutfitFeedback(
 
 // ---------------- 组装推荐上下文 ----------------
 
+/**
+ * 从穿着记录的 1-5 星评分里提炼正负偏好信号，反哺推荐引擎。
+ * 4-5 星 → 正向加分；1-2 星 → 负向减分；3 星中性不干预。
+ */
+export function deriveRatingSignals(logs: Pick<WearLog, 'item_ids' | 'rating'>[]): {
+  highRatedItemIds: Set<string>
+  lowRatedItemIds: Set<string>
+  highRatedOutfitKeys: Set<string>
+  lowRatedOutfitKeys: Set<string>
+} {
+  const highRatedItemIds = new Set<string>()
+  const lowRatedItemIds = new Set<string>()
+  const highRatedOutfitKeys = new Set<string>()
+  const lowRatedOutfitKeys = new Set<string>()
+
+  for (const log of logs) {
+    if (typeof log.rating !== 'number' || !log.item_ids?.length) continue
+    const key = [...log.item_ids].sort().join('|')
+    if (log.rating >= 4) {
+      for (const id of log.item_ids) highRatedItemIds.add(id)
+      if (log.item_ids.length >= 2) highRatedOutfitKeys.add(key)
+    } else if (log.rating <= 2) {
+      for (const id of log.item_ids) lowRatedItemIds.add(id)
+      if (log.item_ids.length >= 2) lowRatedOutfitKeys.add(key)
+    }
+  }
+
+  // 如果一件单品同时有高分和低分记录，以最新记录为准很难一概而论，
+  // 这里简单避免相互抵消异常：同一套既高分又低分时保留较新的（logs 已按日期倒序）
+  for (const k of highRatedOutfitKeys) {
+    if (lowRatedOutfitKeys.has(k)) lowRatedOutfitKeys.delete(k)
+  }
+
+  return { highRatedItemIds, lowRatedItemIds, highRatedOutfitKeys, lowRatedOutfitKeys }
+}
+
 export async function loadRecentWear(): Promise<RecentWear> {
   const [logs, fb] = await Promise.all([listWearLogs(30), listFeedback(30)])
 
@@ -228,12 +263,15 @@ export async function loadRecentWear(): Promise<RecentWear> {
     fb.filter((f) => f.signal === 'like' && f.outfit_key).map((f) => f.outfit_key as string),
   )
 
+  const rated = deriveRatingSignals(logs)
+
   return {
     wornItemDates,
     likedItemIds,
     dislikedItemIds,
     dislikedOutfitKeys,
     likedOutfitKeys,
+    ...rated,
   }
 }
 

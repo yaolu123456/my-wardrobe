@@ -19,6 +19,9 @@ export function OutfitCard({
   onDislike,
   onLike,
   onSwap,
+  onTryOn,
+  onInspectItem,
+  pinnedItemId,
   disliked = false,
   liked = false,
 }: {
@@ -30,6 +33,11 @@ export function OutfitCard({
   /** ♡ 收藏这套：加分排前 */
   onLike: () => void
   onSwap: () => void
+  /** 穿到首页模拟人偶上预览 */
+  onTryOn?: () => void
+  /** 点缩略图看单品详情 */
+  onInspectItem?: (item: Item) => void
+  pinnedItemId?: string | null
   disliked?: boolean
   liked?: boolean
 }) {
@@ -64,7 +72,12 @@ export function OutfitCard({
 
       <div className="flex gap-2 mb-3">
         {garments.map((it) => (
-          <Thumb key={it.id} item={it} />
+          <Thumb
+            key={it.id}
+            item={it}
+            pinned={pinnedItemId === it.id}
+            onClick={onInspectItem ? () => onInspectItem(it) : undefined}
+          />
         ))}
       </div>
 
@@ -101,6 +114,15 @@ export function OutfitCard({
         >
           换一批
         </button>
+        {onTryOn && (
+          <button
+            onClick={onTryOn}
+            className="rounded-[10px] px-2.5 py-2.5 text-[13px] font-semibold bg-accentSoft text-accent active:scale-[.97] transition"
+            title="放到首页实装试搭预览"
+          >
+            试穿
+          </button>
+        )}
         <button
           onClick={onDislike}
           aria-label={disliked ? '取消不要这套' : '不要这套'}
@@ -128,14 +150,23 @@ export function OutfitCard({
   )
 }
 
-function Thumb({ item }: { item: Item }) {
+function Thumb({
+  item,
+  pinned = false,
+  onClick,
+}: {
+  item: Item
+  pinned?: boolean
+  onClick?: () => void
+}) {
   const bg = useMemo(() => tintOf(item.color_hex), [item.color_hex])
-  return (
-    <div
-      className="flex-1 rounded-[11px] border border-black/[.045] flex flex-col items-center justify-center gap-1.5 overflow-hidden py-2"
-      style={{ background: bg }}
-      title={item.name ?? undefined}
-    >
+  const content = (
+    <>
+      {pinned && (
+        <span className="absolute top-1 right-1 text-[9px] px-1 py-0.5 rounded bg-accent text-white leading-none z-10">
+          核心
+        </span>
+      )}
       {item.image_url ? (
         <div className="relative w-full aspect-square">
           <Image
@@ -155,6 +186,28 @@ function Thumb({ item }: { item: Item }) {
       <span className="text-[10px] text-[#4a453d] text-center leading-tight px-1 line-clamp-2">
         {item.name ?? item.subcategory ?? ''}
       </span>
+    </>
+  )
+  const cls = `relative flex-1 rounded-[11px] border flex flex-col items-center justify-center gap-1.5 overflow-hidden py-2 ${
+    pinned ? 'border-accent ring-1 ring-accent/30' : 'border-black/[.045]'
+  } ${onClick ? 'active:scale-[.96] transition cursor-pointer' : ''}`
+
+  if (onClick) {
+    return (
+      <button
+        type="button"
+        onClick={onClick}
+        className={cls}
+        style={{ background: bg }}
+        title={item.name ?? undefined}
+      >
+        {content}
+      </button>
+    )
+  }
+  return (
+    <div className={cls} style={{ background: bg }} title={item.name ?? undefined}>
+      {content}
     </div>
   )
 }

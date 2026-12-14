@@ -1,4 +1,10 @@
-import { generateOutfits, warmthTarget, type RankedOutfit, type RecentWear } from './recommend'
+import {
+  diagnoseNoOutfit,
+  generateOutfits,
+  warmthTarget,
+  type RankedOutfit,
+  type RecentWear,
+} from './recommend'
 import { autoTitle } from './llm'
 import { buildReason } from './reason'
 import type { Item, Occasion, RecommendContext, Season } from './types'
@@ -21,6 +27,10 @@ export interface RecommendInput {
     dislikedItemIds?: string[] | Set<string>
     dislikedOutfitKeys?: string[] | Set<string>
     likedOutfitKeys?: string[] | Set<string>
+    highRatedItemIds?: string[] | Set<string>
+    lowRatedItemIds?: string[] | Set<string>
+    highRatedOutfitKeys?: string[] | Set<string>
+    lowRatedOutfitKeys?: string[] | Set<string>
   }
   context: RecommendContext
   /** 「换一批」时回传已展示过的整套 key */
@@ -47,7 +57,10 @@ export interface RecommendOutput {
 export type Refiner = (
   ranked: RankedOutfit[],
   ctx: RecommendContext,
-) => Promise<{ outfits: { items: Item[]; title: string; reason: string }[]; source: 'llm' | 'template' }>
+) => Promise<{
+  outfits: { items: Item[]; title: string; reason: string; score?: number }[]
+  source: 'llm' | 'template'
+}>
 
 /** 默认润色：纯模板，不联网。APK 离线时走这条。 */
 export const templateRefiner: Refiner = async (ranked, ctx) => ({
@@ -56,6 +69,7 @@ export const templateRefiner: Refiner = async (ranked, ctx) => ({
     items: c.items,
     title: autoTitle(c.items, ctx, i),
     reason: buildReason(c.items, ctx, c.breakdown),
+    score: c.score,
   })),
 })
 
@@ -75,6 +89,10 @@ export async function runRecommend(
     dislikedItemIds: toSet(input.recent?.dislikedItemIds),
     dislikedOutfitKeys: toSet(input.recent?.dislikedOutfitKeys),
     likedOutfitKeys: toSet(input.recent?.likedOutfitKeys),
+    highRatedItemIds: toSet(input.recent?.highRatedItemIds),
+    lowRatedItemIds: toSet(input.recent?.lowRatedItemIds),
+    highRatedOutfitKeys: toSet(input.recent?.highRatedOutfitKeys),
+    lowRatedOutfitKeys: toSet(input.recent?.lowRatedOutfitKeys),
   }
 
   // 冷启动保护：少于 15 件时不要硬凑整套
@@ -103,7 +121,7 @@ export async function runRecommend(
   if (ranked.length === 0) {
     return {
       cold: false,
-      message: '今天这个温度/场合下没有能凑成整套的单品，试试放宽场合或补几件基础款。',
+      message: diagnoseNoOutfit(items, ctx),
       source: 'template',
       warmthTarget: wt,
       exhausted: false,
@@ -130,7 +148,7 @@ export async function runRecommend(
       title: o.title,
       reason: o.reason,
       items: o.items,
-      score: ranked[i]?.score ?? ranked[0].score,
+      score: typeof o.score === 'number' ? o.score : ranked[i]?.score ?? ranked[0].score,
     })),
   }
 }

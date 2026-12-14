@@ -1,9 +1,16 @@
 import { describe, it, expect } from 'vitest'
-import { guessOccasion, weekdayIndex, currentSeason, OCCASION_FORMALITY } from './occasion'
+import {
+  guessOccasion,
+  weekdayIndex,
+  currentSeason,
+  seasonFromTemp,
+  OCCASION_FORMALITY,
+} from './occasion'
 import { parseTagJson } from './tagging'
 import { parseLlmJson } from './llm'
 import { buildReason } from './reason'
 import { colorLabel } from './reason'
+import { localDateStr, daysAgoLocalStr } from './date'
 import type { Item, RecommendContext, ScoreBreakdown } from './types'
 
 describe('weekdayIndex', () => {
@@ -53,6 +60,13 @@ describe('currentSeason', () => {
     expect(currentSeason(new Date('2026-10-15'))).toBe('autumn')
     expect(currentSeason(new Date('2026-01-15'))).toBe('winter')
     expect(currentSeason(new Date('2026-12-15'))).toBe('winter')
+  })
+
+  it('手动调温跨季时建议对应季节', () => {
+    expect(seasonFromTemp(28, 'winter')).toBe('summer')
+    expect(seasonFromTemp(3, 'summer')).toBe('winter')
+    expect(seasonFromTemp(18, 'winter')).toBe('autumn')
+    expect(seasonFromTemp(18, 'spring')).toBe('spring')
   })
 })
 
@@ -165,11 +179,29 @@ describe('parseLlmJson', () => {
     expect(parseLlmJson('今天天气不错')).toBeNull()
   })
 
+  it('支持新协议 candidate_index', () => {
+    const r = parseLlmJson(
+      JSON.stringify({
+        outfits: [{ rank: 1, candidate_index: 2, title: '通勤', reason: '厚度刚好' }],
+      }),
+    )
+    expect(r).toHaveLength(1)
+    expect(r![0].candidate_index).toBe(2)
+  })
+
   it('过滤掉缺字段的条目', () => {
     const r = parseLlmJson(
       JSON.stringify({ outfits: [{ rank: 1 }, payload.outfits[0]] }),
     )
     expect(r).toHaveLength(1)
+  })
+})
+
+describe('localDateStr', () => {
+  it('按本地日期格式化 YYYY-MM-DD，不受 UTC 偏移影响', () => {
+    const d = new Date(2026, 11, 14, 1, 30, 0) // 本地凌晨 1:30
+    expect(localDateStr(d)).toBe('2026-12-14')
+    expect(daysAgoLocalStr(3, d)).toBe('2026-12-11')
   })
 })
 

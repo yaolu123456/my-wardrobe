@@ -12,6 +12,7 @@ export function ItemSheet({
   item,
   onClose,
   onWear,
+  onPin,
   onStore,
   onDelete,
   onUpdate,
@@ -19,6 +20,8 @@ export function ItemSheet({
   item: Item | null
   onClose: () => void
   onWear: (it: Item) => void
+  /** 以这件单品为核心去今日页搭配 */
+  onPin?: (it: Item) => void
   onStore: (it: Item) => void
   onDelete: (it: Item) => void
   /** 保存编辑后的字段；不传则只读 */
@@ -137,21 +140,32 @@ export function ItemSheet({
             <KV k="状态" v={item.status === 'stored' ? '已收纳' : '在穿'} last />
 
             <div className="flex gap-2 mt-4">
+              {onPin && (
+                <button
+                  onClick={() => onPin(item)}
+                  className="flex-1 rounded-xl bg-accent text-white py-3 text-sm font-semibold active:scale-[.98] transition"
+                >
+                  以它搭一套
+                </button>
+              )}
               <button
                 onClick={() => onWear(item)}
                 className="flex-1 rounded-xl bg-ink text-white py-3 text-sm font-semibold active:scale-[.98] transition"
               >
                 今天穿它
               </button>
+            </div>
+
+            <div className="flex gap-2 mt-2">
               <button
                 onClick={() => onStore(item)}
-                className="rounded-xl bg-[#f2f0ec] text-ink2 px-4 py-3 text-sm font-semibold active:scale-[.98] transition"
+                className="flex-1 rounded-xl bg-[#f2f0ec] text-ink2 px-4 py-2.5 text-sm font-semibold active:scale-[.98] transition"
               >
                 {item.status === 'stored' ? '取出来' : '收起来'}
               </button>
               <button
                 onClick={() => onDelete(item)}
-                className="rounded-xl bg-[#f2f0ec] text-warn px-4 py-3 text-sm font-semibold active:scale-[.98] transition"
+                className="rounded-xl bg-[#f2f0ec] text-warn px-4 py-2.5 text-sm font-semibold active:scale-[.98] transition"
               >
                 删
               </button>

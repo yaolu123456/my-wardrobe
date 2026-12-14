@@ -233,7 +233,23 @@ export function AddScreen({
             <span className="text-xs font-bold text-ink3 tracking-wide">
               待确认 {readyCount} / {rows.length} 件
             </span>
-            {busy && <span className="text-[11px] text-ink3">处理中…</span>}
+            <div className="flex items-center gap-2">
+              {busy && <span className="text-[11px] text-ink3">处理中…</span>}
+              {readyCount > 1 && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const ready = rows.filter((r) => r.stage === 'ready')
+                    for (const r of ready) {
+                      await save(r)
+                    }
+                  }}
+                  className="rounded-pill bg-accent text-white px-3 py-1 text-[11px] font-semibold active:scale-95 transition"
+                >
+                  全部入库 ({readyCount})
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="space-y-2.5">

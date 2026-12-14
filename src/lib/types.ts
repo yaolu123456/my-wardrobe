@@ -88,6 +88,11 @@ export interface RecommendContext {
    * 不传则不按性别过滤（兼容老数据与示例模式）。
    */
   gender?: Gender
+  /**
+   * 指定必须包含的单品 id（"以这件为核心搭"）。
+   * 传了之后，该单品豁免温度/正式度/季节硬筛，且所有候选必须包含它。
+   */
+  pinItemId?: string
 }
 
 /** 一套搭配 */

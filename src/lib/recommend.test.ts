@@ -11,6 +11,7 @@ import {
   outfitKey,
   outfitCoreKey,
   allowedAccessoryCategories,
+  diagnoseNoOutfit,
 } from './recommend'
 import type { Item, RecommendContext } from './types'
 import type { RecentWear } from './recommend'
@@ -614,5 +615,109 @@ describe('不喜欢（dislike）', () => {
     const next = generateOutfits(w, ctx(), withDislikes({ dislikedOutfitKeys: all }), 3)
     // 宁可把唯一那套再给一次，也不能让页面空掉
     expect(next.length).toBeGreaterThan(0)
+  })
+})
+
+describe('连衣裙保暖 / 评分反哺 / 核心单品锁定 / 配饰多样化', () => {
+  it('连衣裙保暖度按 dress.warmth 计算，不再误算为 0.2', () => {
+    const dress = mk({ category: 'dress', warmth: 3 })
+    const shoes = mk({ category: 'shoes', warmth: 3 })
+    const coat = mk({ category: 'outer', warmth: 5 })
+    expect(outfitWarmth([dress, shoes])).toBeCloseTo(3, 5)
+    expect(outfitWarmth([dress, coat, shoes])).toBeGreaterThan(3.5)
+  })
+
+  it('高星评分加分、低星评分减分并产生惩罚', () => {
+    const u = mk({ id: 'ru1', category: 'upper', warmth: 3, formality: 3 })
+    const l = mk({ id: 'rl1', category: 'lower', warmth: 3, formality: 3 })
+    const s = mk({ id: 'rs1', category: 'shoes', warmth: 3, formality: 3 })
+    const items = [u, l, s]
+    const key = outfitKey(items)
+
+    const base = totalScore(scoreOutfit(items, ctx(), emptyRecent))
+    const high = totalScore(
+      scoreOutfit(items, ctx(), {
+        ...emptyRecent,
+        highRatedItemIds: new Set(['ru1', 'rl1']),
+        highRatedOutfitKeys: new Set([key]),
+      }),
+    )
+    const low = totalScore(
+      scoreOutfit(items, ctx(), {
+        ...emptyRecent,
+        lowRatedItemIds: new Set(['ru1', 'rl1']),
+        lowRatedOutfitKeys: new Set([key]),
+      }),
+    )
+
+    expect(high).toBeGreaterThan(base)
+    expect(low).toBeLessThan(base)
+  })
+
+  it('pinItemId 锁定单品时，所有结果必须包含它且豁免温度/收纳硬筛', () => {
+    const pinned = mk({
+      id: 'pin-upper',
+      category: 'upper',
+      name: '厚毛衣',
+      warmth: 5,
+      formality: 2,
+      status: 'stored',
+    })
+    const otherUpper = mk({ id: 'u-normal', category: 'upper', warmth: 2, formality: 4 })
+    const lower1 = mk({ id: 'l-1', category: 'lower', warmth: 2, formality: 4 })
+    const lower2 = mk({ id: 'l-2', category: 'lower', warmth: 2, formality: 4 })
+    const shoes = mk({ id: 's-1', category: 'shoes', warmth: 2, formality: 4 })
+
+    const out = generateOutfits(
+      [pinned, otherUpper, lower1, lower2, shoes],
+      ctx({ feelsLike: 22, occasion: 'work', pinItemId: 'pin-upper' }),
+      emptyRecent,
+      3,
+    )
+    expect(out.length).toBeGreaterThan(0)
+    for (const o of out) {
+      expect(o.items.some((i) => i.id === 'pin-upper')).toBe(true)
+    }
+  })
+
+  it('约会场合有多件配饰时，三套推荐尽量不重复同一件配饰', () => {
+    const items: Item[] = [
+      mk({ id: 'du1', category: 'upper', color_hex: '#2c3e50', formality: 3, warmth: 3 }),
+      mk({ id: 'du2', category: 'upper', color_hex: '#f5f5f0', formality: 3, warmth: 3 }),
+      mk({ id: 'du3', category: 'upper', color_hex: '#8b4513', formality: 3, warmth: 3 }),
+      mk({ id: 'dl1', category: 'lower', color_hex: '#302c2a', formality: 3, warmth: 3 }),
+      mk({ id: 'dl2', category: 'lower', color_hex: '#c8a97e', formality: 3, warmth: 3 }),
+      mk({ id: 'dl3', category: 'lower', color_hex: '#3b4d61', formality: 3, warmth: 3 }),
+      mk({ id: 'ds1', category: 'shoes', color_hex: '#222222', formality: 3, warmth: 2 }),
+      mk({ id: 'ds2', category: 'shoes', color_hex: '#f0ede8', formality: 3, warmth: 2 }),
+      mk({ id: 'ds3', category: 'shoes', color_hex: '#6a4f3a', formality: 3, warmth: 2 }),
+      mk({ id: 'da1', category: 'bag', color_hex: '#222222', formality: 3, times_worn: 0 }),
+      mk({ id: 'da2', category: 'bag', color_hex: '#c8a97e', formality: 3, times_worn: 0 }),
+      mk({ id: 'da3', category: 'accessory', color_hex: '#8b4513', formality: 3, times_worn: 0 }),
+    ]
+    const out = generateOutfits(items, ctx({ occasion: 'date' }), emptyRecent, 3)
+    expect(out).toHaveLength(3)
+    const accIds = out
+      .map((o) => o.items.find((i) => i.category === 'bag' || i.category === 'accessory')?.id)
+      .filter(Boolean)
+    expect(new Set(accIds).size).toBe(3)
+  })
+
+  it('diagnoseNoOutfit 在缺下装时给出明确提示', () => {
+    const onlyUpper = [mk({ category: 'upper', warmth: 3, formality: 4 })]
+    const msg = diagnoseNoOutfit(onlyUpper, ctx({ feelsLike: 18, occasion: 'work' }))
+    expect(msg).toContain('下装')
+  })
+
+  it('严格当季凑不出整套时，自动放宽到相邻季节兜底并略微降权', () => {
+    const items: Item[] = [
+      mk({ id: 'aut-u', category: 'upper', season: ['autumn'], warmth: 3, formality: 3 }),
+      mk({ id: 'aut-l', category: 'lower', season: ['autumn'], warmth: 3, formality: 3 }),
+      mk({ id: 'aut-s', category: 'shoes', season: ['autumn'], warmth: 3, formality: 3 }),
+    ]
+    // 冬季没有专属冬装，但温度 10°C 附近有相邻秋季单品，应该能兜底凑出整套
+    const out = generateOutfits(items, ctx({ season: 'winter', feelsLike: 12 }), emptyRecent, 3)
+    expect(out.length).toBe(1)
+    expect(out[0].breakdown.penalty).toBeGreaterThan(0)
   })
 })
